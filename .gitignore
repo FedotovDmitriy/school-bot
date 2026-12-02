@@ -2,3 +2,7 @@
 config.yaml
 state.json
 __pycache__/
+.venv/
+python_modules/
+node_modules/
+.wrangler/

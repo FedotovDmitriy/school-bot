@@ -1,12 +1,39 @@
-# School bot (Happy EDU → Telegram)
+# School bot (Happy EDU → Telegram) on Cloudflare Workers
 
-1. `pip install -r requirements.txt`
-2. `cp .env.example .env`, затем впишите в `.env` токен бота, логин и пароль от портала.
-3. `cp config.example.yaml config.yaml`: укажите ID детей и ссылки на учебники.
-4. Каждый (дети и родители) отправляет боту `/start`. Потом запустите `python bot.py ids` и впишите полученные chat_id в `config.yaml`.
-5. Проверьте без отправки: `python bot.py run --dry`
-6. Добавьте в cron ежедневный запуск в 19:00:
-   `0 19 * * * cd /path/school-bot && python3 bot.py run >> bot.log 2>&1`
+Каждый день в 19:00 по Тбилиси (cron `0 15 * * *` UTC) бот отправляет детям уроки и ДЗ на следующий день, а родителям — новые оценки и напоминания о каникулах.
+Отправленные оценки хранятся в Cloudflare KV. Деплой запускается автоматически при каждом push в `main` (GitHub Actions).
 
-Если вход по паролю не сработает (например, из-за капчи), скопируйте cookie `laravel_session`
-из браузера (DevTools → Application → Cookies) в `MOJO_COOKIE`.
+## Разовая настройка
+
+**1. Cloudflare API token.** Dashboard → My Profile → API Tokens → Create Token → шаблон «Edit Cloudflare Workers».
+Account ID: Dashboard → Workers & Pages (справа).
+
+**2. Секреты GitHub.** Repo → Settings → Secrets and variables → Actions → New repository secret:
+
+| Секрет | Значение |
+|---|---|
+| `CLOUDFLARE_API_TOKEN` | токен из шага 1 |
+| `CLOUDFLARE_ACCOUNT_ID` | account id |
+| `TELEGRAM_BOT_TOKEN` | токен от @BotFather |
+| `MOJO_LOGIN`, `MOJO_PASSWORD` | вход на портал |
+| `MOJO_COOKIE` | (необязательно) `laravel_session` из браузера, если вход по паролю не работает |
+| `CONFIG_JSON` | настройки в JSON, см. ниже |
+| `RUN_KEY` | (необязательно) любая строка для ручного запуска `https://school-bot.<sub>.workers.dev/run?key=...` |
+
+`CONFIG_JSON` (одной строкой):
+```json
+{"children":[{"name":"Шон","id":374,"chat_id":111},{"name":"Адам","id":404,"chat_id":222}],
+ "parents_chat_ids":[333],"holiday_warn_days":3,
+ "textbooks":{"default":{"Математика":"https://..."},"Адам":{}}}
+```
+chat_id: каждый пишет боту `/start`, затем `python run_local.py ids`.
+
+**3.** Запустите Actions → Deploy to Cloudflare → Run workflow, либо сделайте любой push. Секреты подхватываются при каждом деплое.
+
+## Локально
+```bash
+uv sync
+cp .env.example .env; cp config.example.yaml config.yaml   # заполнить
+uv run python run_local.py --dry     # напечатать сообщения в консоль, ничего не отправлять
+uv run pywrangler dev --test-scheduled   # эмуляция воркера
+```
