@@ -4,8 +4,8 @@
   "main": "src/entry.py",
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["python_workers"],
-  // 15:00 UTC = 19:00 Тбилиси, каждый день
-  "triggers": { "crons": ["0 15 * * *"] },
+  // 13:00 UTC = 17:00 Тбилиси; в выходные, праздники и каникулы (по календарю Mojo) бот сам пропускает запуск
+  "triggers": { "crons": ["0 13 * * *"] },
   "kv_namespaces": [
     // id подставит CI (scripts/ensure-kv) или впишите вручную после `wrangler kv namespace create STATE`
     { "binding": "STATE", "id": "REPLACE_WITH_KV_ID" }

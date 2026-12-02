@@ -134,9 +134,22 @@ async def send(token: str, chat_id, text: str, dry: bool = False):
 
 
 # ---------------------------------------------------------------- logic
+def is_school_day(d: dt.date, cal: dict) -> bool:
+    """Учебный день: будни и в календаре Mojo не каникулы/праздник.
+    Учебные дни в календаре помечены как «… триместр» (события «Список событий» — тоже учебные)."""
+    if d.weekday() >= 5:
+        return False
+    t = cal.get(d, "").lower()
+    if not t:
+        return True
+    if "каникул" in t:
+        return False
+    return "триместр" in t or "событ" in t
+
+
 def next_school_day(d: dt.date, cal: dict) -> dt.date:
     n = d + dt.timedelta(days=1)
-    while n.weekday() >= 5 or "каникул" in cal.get(n, "").lower():
+    while not is_school_day(n, cal):
         n += dt.timedelta(days=1)
     return n
 
@@ -206,7 +219,7 @@ def holiday_alerts(cal: dict, today: dt.date, warn: int) -> list[str]:
     return alerts
 
 
-async def run(cfg: dict, secrets: dict, seen_marks: set[str], today: dt.date, dry: bool = False) -> set[str]:
+async def run(cfg: dict, secrets: dict, seen_marks: set[str], today: dt.date, dry: bool = False, force: bool = False) -> set[str]:
     """Основной прогон. Возвращает обновлённое множество уже отправленных оценок."""
     seen = set(seen_marks)
     token = secrets.get("TELEGRAM_BOT_TOKEN", "")
@@ -214,6 +227,9 @@ async def run(cfg: dict, secrets: dict, seen_marks: set[str], today: dt.date, dr
                       secrets.get("MOJO_LOGIN", ""), secrets.get("MOJO_PASSWORD", ""),
                       secrets.get("MOJO_COOKIE", "")) as p:
         cal = await p.calendar()
+        if not is_school_day(today, cal) and not force:
+            print(f"{today}: не учебный день ({cal.get(today, 'выходной')}) — пропуск")
+            return seen
         alerts = holiday_alerts(cal, today, int(cfg.get("holiday_warn_days", 3)))
         report = []
         for child in cfg["children"]:
