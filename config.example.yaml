@@ -1,0 +1,22 @@
+# Скопируйте в config.yaml. chat_id узнать: python bot.py ids  (после /start боту)
+base_url: https://happyschool.mojo.education
+
+children:
+  - name: Шон
+    id: 374            # из адреса /parent/374/...
+    chat_id: 0
+  - name: Адам
+    id: 404
+    chat_id: 0
+
+parents_chat_ids: [0]  # вы и, при желании, жена
+
+holiday_warn_days: 3   # за сколько дней предупреждать о каникулах/праздниках
+
+# Ссылки на учебники: предмет -> URL (можно разные для каждого ребёнка)
+textbooks:
+  default:
+    Математика: https://example.com/math
+    Русский язык: https://example.com/russian
+    Английский язык: https://example.com/english
+  Адам: {}
