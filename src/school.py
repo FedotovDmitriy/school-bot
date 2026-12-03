@@ -136,9 +136,18 @@ async def send(token: str, chat_id, text: str, dry: bool = False):
             r = await c.post(f"https://api.telegram.org/bot{token}/sendMessage",
                              data={"chat_id": chat_id, "text": text[i:i + 4000], "parse_mode": "HTML",
                                    "disable_web_page_preview": "true"})
-            r.raise_for_status()
+            if r.status_code >= 400:
+                # токен в лог не пишем
+                raise RuntimeError(f"Telegram {r.status_code} для chat_id={chat_id}: {r.text[:300]}")
     finally:
         await c.aclose()
+
+
+async def safe_send(token, chat_id, text, dry=False):
+    try:
+        await send(token, chat_id, text, dry)
+    except Exception as e:  # один неверный chat_id не должен ломать всю рассылку
+        print(f"ERROR send: {e}")
 
 
 # ---------------------------------------------------------------- logic
@@ -245,7 +254,7 @@ async def run(cfg: dict, secrets: dict, seen_marks: set[str], today: dt.date, dr
             text, marks = await child_digest(p, cfg, child, today, cal)
             if alerts:
                 text += "\n\n" + "\n".join(alerts)
-            await send(token, child.get("chat_id"), text, dry)
+            await safe_send(token, child.get("chat_id"), text, dry)
             new = []
             for m in marks:
                 key = f'{child["id"]}|{m["date"]}|{m["subject"]}|{m["value"]}|{m["comment"]}'
@@ -265,5 +274,5 @@ async def run(cfg: dict, secrets: dict, seen_marks: set[str], today: dt.date, dr
         msg += ("\n\n" if msg else "") + "\n".join(alerts)
     if msg:
         for cid in cfg.get("parents_chat_ids", []):
-            await send(token, cid, msg, dry)
+            await safe_send(token, cid, msg, dry)
     return seen
