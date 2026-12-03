@@ -196,9 +196,17 @@ def next_school_day(d: dt.date, cal: dict) -> dt.date:
     return n
 
 
-def textbook(cfg: dict, child: str, subject: str) -> str:
+def textbooks(cfg: dict, child: str, subject: str) -> list[tuple[str, str]]:
+    """Книги предмета: строка-URL, список URL или {"название": URL}."""
     tb = cfg.get("textbooks") or {}
-    return (tb.get(child) or {}).get(subject) or (tb.get("default") or {}).get(subject, "")
+    v = (tb.get(child) or {}).get(subject) or (tb.get("default") or {}).get(subject)
+    if not v:
+        return []
+    if isinstance(v, str):
+        return [("учебник", v)]
+    if isinstance(v, dict):
+        return list(v.items())
+    return [(f"книга {i}" if len(v) > 1 else "учебник", u) for i, u in enumerate(v, 1)]
 
 
 def day_sep(d: dt.date) -> str:
@@ -239,8 +247,8 @@ async def child_digest(p: Portal, cfg: dict, child: dict, today: dt.date, cal: d
             for link in l["links"]:
                 if for_parent or not is_mojo(link):
                     txt += f"\n   🔗 {e(link)}"
-            if tb := textbook(cfg, child["name"], l["subject"]):
-                txt += f'\n   📖 <a href="{e(tb)}">учебник</a>'
+            for name, url in textbooks(cfg, child["name"], l["subject"]):
+                txt += f'\n   📖 <a href="{e(url)}">{e(name)}</a>'
             hw_lines.append(txt)
         lines += hw_lines or ["нет"]
         return "\n".join(lines)
