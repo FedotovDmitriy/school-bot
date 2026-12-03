@@ -80,7 +80,7 @@ class Portal:
                     "subject": _txt(subj),
                     "topic": _txt(cell("diary_thema")),
                     "hw": _hw_text(task),
-                    "links": [a.get("href") or "" for a in task.select("a")] if task else [],
+                    "links": _hw_links(task),
                     "required": bool(task and "Обязательный" in task.get_text()),
                     "marks": _marks(row.select(".diary_cell")[-1]),
                 })
@@ -101,28 +101,53 @@ def _txt(el) -> str:
     return " ".join(el.get_text(" ", strip=True).split()) if el else ""
 
 
+def _popover(el) -> BeautifulSoup:
+    return BeautifulSoup(html.unescape(el.get("data-bs-content", "")), "html.parser")
+
+
 def _hw_text(task) -> str:
+    """Текст ДЗ: содержимое всплывающего окна «Задание» (+ видимый текст ячейки)."""
     if not task:
         return ""
-    task = BeautifulSoup(str(task), "html.parser")
-    for a in task.select("a"):
-        a.decompose()
-    t = _txt(task).replace("Обязательный", "").strip()
-    return "" if t in ("", "Задание") else t
+    parts = []
+    for pop in task.select("[data-bs-toggle=popover]"):
+        t = _popover(pop).get_text(" ", strip=True)
+        if t:
+            parts.append(" ".join(t.split()))
+    rest = BeautifulSoup(str(task), "html.parser")
+    for el in rest.select("a, [data-bs-toggle=popover], .badge"):
+        el.decompose()
+    t = _txt(rest)
+    if t and t not in ("Задание",) and t not in parts:
+        parts.append(t)
+    return "\n".join(parts)
+
+
+def _hw_links(task) -> list[str]:
+    if not task:
+        return []
+    links = [a.get("href") or "" for a in task.select("a")]
+    for pop in task.select("[data-bs-toggle=popover]"):
+        links += [a.get("href") or "" for a in _popover(pop).select("a")]
+    return [l for l in dict.fromkeys(links) if l.startswith("http")]
 
 
 def _marks(cell) -> list[dict]:
-    res = []
-    for span in cell.select("span"):
-        val = span.get_text(strip=True)
-        if not val:
-            continue
-        comment = ""
-        nxt = span.find_next_sibling("a")
-        if nxt is not None:
-            comment = BeautifulSoup(html.unescape(nxt.get("data-bs-content", "")), "html.parser").get_text(" ", strip=True)
-        res.append({"value": val, "comment": comment})
-    return res
+    """Оценки и комментарии учителя (комментарий может быть и без оценки)."""
+    vals, comments = [], []
+    for el in cell.select("[data-bs-toggle=popover]"):
+        label = el.get_text(strip=True)
+        content = " ".join(_popover(el).get_text(" ", strip=True).split())
+        if label.lower().startswith("комментар"):
+            comments.append(content)
+        elif label:
+            vals.append(label)
+    if not vals and not comments:
+        return []
+    comment = "; ".join(c for c in comments if c)
+    if not vals:
+        return [{"value": "—", "comment": comment}]
+    return [{"value": v, "comment": comment if i == 0 else ""} for i, v in enumerate(vals)]
 
 
 # ---------------------------------------------------------------- telegram
@@ -176,46 +201,53 @@ def textbook(cfg: dict, child: str, subject: str) -> str:
     return (tb.get(child) or {}).get(subject) or (tb.get("default") or {}).get(subject, "")
 
 
+def day_sep(d: dt.date) -> str:
+    return f"<b>━━━━━ 📅 {DAYS_RU[d.weekday()].upper()} {d:%d.%m} ━━━━━</b>"
+
+
+def is_mojo(url: str) -> bool:
+    return "mojo.education" in url
+
+
 async def child_digest(p: Portal, cfg: dict, child: dict, today: dt.date, cal: dict):
+    """Возвращает (текст для ребёнка, текст для родителей, оценки).
+    ДЗ на странице дня = задание к этому уроку, поэтому берём уроки завтрашнего дня."""
     target = next_school_day(today, cal)
     weeks = {}
     for d in {today - dt.timedelta(days=7), today, target}:
         weeks.update(await p.diary_week(child["id"], d))
     lessons = weeks.get(target, [])
     e = html.escape
-    lines = [f"👤 <b>{e(child['name'])}</b>",
-             f"📅 <b>{DAYS_RU[target.weekday()]} {target:%d.%m}</b> — уроки:"]
-    if not lessons:
-        lines.append("Уроков нет 🎉")
-    for l in lessons:
-        lines.append(f"{l['num']}. {e(l['time'])} — {e(l['subject'])}")
 
-    # ДЗ к уроку = задание с последнего прошедшего урока того же предмета
-    lines.append("\n📚 <b>Домашнее задание:</b>")
-    hw_lines = []
-    past = [(d, l) for d in sorted(weeks) if d < target for l in weeks[d]]
-    done = set()
-    for l in lessons:
-        s = l["subject"]
-        if s in done:
-            continue
-        done.add(s)
-        prev = [x for _, x in past if x["subject"] == s and (x["hw"] or x["links"])]
-        if not prev:
-            continue
-        hw = prev[-1]
-        txt = f"• <b>{e(s)}</b>{' ❗' if hw['required'] else ''}: {e(hw['hw'] or 'см. ссылку')}"
-        for link in hw["links"]:
-            if link.startswith("http"):
-                txt += f"\n   🔗 {e(link)}"
-        if tb := textbook(cfg, child["name"], s):
-            txt += f'\n   📖 <a href="{e(tb)}">учебник</a>'
-        hw_lines.append(txt)
-    lines += hw_lines or ["нет"]
+    def build(for_parent: bool) -> str:
+        lines = [f"👤 <b>{e(child['name'])}</b>", day_sep(target), "<b>Уроки:</b>"]
+        if not lessons:
+            lines.append("Уроков нет 🎉")
+        for l in lessons:
+            lines.append(f"{l['num']}. {e(l['time'])} — {e(l['subject'])}")
+        lines.append("\n📚 <b>Домашнее задание:</b>")
+        hw_lines, done = [], set()
+        for l in lessons:
+            if not (l["hw"] or l["links"]) or l["subject"] in done:
+                continue
+            done.add(l["subject"])
+            txt = f"\n• <b>{e(l['subject'])}</b>{' ❗обязательно' if l['required'] else ''}"
+            if l["topic"]:
+                txt += f"\n   <i>Тема: {e(l['topic'])}</i>"
+            if l["hw"]:
+                txt += "\n   " + e(l["hw"]).replace("\n", "\n   ")
+            for link in l["links"]:
+                if for_parent or not is_mojo(link):
+                    txt += f"\n   🔗 {e(link)}"
+            if tb := textbook(cfg, child["name"], l["subject"]):
+                txt += f'\n   📖 <a href="{e(tb)}">учебник</a>'
+            hw_lines.append(txt)
+        lines += hw_lines or ["нет"]
+        return "\n".join(lines)
 
     marks = [{"date": d.isoformat(), "subject": l["subject"], **m}
              for d, ls in weeks.items() if d <= today for l in ls for m in l["marks"]]
-    return "\n".join(lines), marks
+    return build(False), build(True), marks
 
 
 def holiday_alerts(cal: dict, today: dt.date, warn: int) -> list[str]:
@@ -250,12 +282,16 @@ async def run(cfg: dict, secrets: dict, seen_marks: set[str], today: dt.date, dr
             print(f"{today}: не учебный день ({cal.get(today, 'выходной')}) — пропуск")
             return seen
         alerts = holiday_alerts(cal, today, int(cfg.get("holiday_warn_days", 3)))
+        parents = cfg.get("parents_chat_ids", [])
         report = []
         for child in cfg["children"]:
-            text, marks = await child_digest(p, cfg, child, today, cal)
+            kid_text, parent_text, marks = await child_digest(p, cfg, child, today, cal)
             if alerts:
-                text += "\n\n" + "\n".join(alerts)
-            await safe_send(token, child.get("chat_id"), text, dry)
+                kid_text += "\n\n" + "\n".join(alerts)
+            if child.get("chat_id") and child["chat_id"] not in parents:
+                await safe_send(token, child["chat_id"], kid_text, dry)
+            for cid in parents:
+                await safe_send(token, cid, parent_text, dry)
             new = []
             for m in marks:
                 key = f'{child["id"]}|{m["date"]}|{m["subject"]}|{m["value"]}|{m["comment"]}'
@@ -264,16 +300,20 @@ async def run(cfg: dict, secrets: dict, seen_marks: set[str], today: dt.date, dr
                     new.append(m)
             if new:
                 report.append(f"\n👤 <b>{html.escape(child['name'])}</b>")
-                for m in sorted(new, key=lambda x: x["date"]):
+                last = None
+                for m in sorted(new, key=lambda x: (x["date"], x["subject"])):
                     d = dt.date.fromisoformat(m["date"])
-                    line = f"{d:%d.%m} {DAYS_RU[d.weekday()][:2]} — {html.escape(m['subject'])}: <b>{html.escape(m['value'])}</b>"
+                    if d != last:
+                        report.append(day_sep(d))
+                        last = d
+                    line = f"• {html.escape(m['subject'])}: <b>{html.escape(m['value'])}</b>"
                     if m["comment"]:
-                        line += f" — {html.escape(m['comment'])}"
+                        line += f" — 💬 {html.escape(m['comment'])}"
                     report.append(line)
-    msg = ("📊 <b>Новые оценки</b>" + "\n".join(report)) if report else ""
+    msg = ("📊 <b>Оценки и комментарии учителей</b>" + "\n".join(report)) if report else ""
     if alerts:
         msg += ("\n\n" if msg else "") + "\n".join(alerts)
     if msg:
-        for cid in cfg.get("parents_chat_ids", []):
+        for cid in parents:
             await safe_send(token, cid, msg, dry)
     return seen
