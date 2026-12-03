@@ -11,6 +11,9 @@ import re
 import httpx
 from bs4 import BeautifulSoup
 
+# Дополнительные выходные, которых нет в календаре Mojo как каникул (можно расширить через CONFIG_JSON "days_off")
+DAYS_OFF = {"2026-12-31"}
+
 DAYS_RU = ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"]
 
 
@@ -137,7 +140,7 @@ async def send(token: str, chat_id, text: str, dry: bool = False):
 def is_school_day(d: dt.date, cal: dict) -> bool:
     """Учебный день: будни и в календаре Mojo не каникулы/праздник.
     Учебные дни в календаре помечены как «… триместр» (события «Список событий» — тоже учебные)."""
-    if d.weekday() >= 5:
+    if d.weekday() >= 5 or d.isoformat() in DAYS_OFF:
         return False
     t = cal.get(d, "").lower()
     if not t:
@@ -222,6 +225,7 @@ def holiday_alerts(cal: dict, today: dt.date, warn: int) -> list[str]:
 async def run(cfg: dict, secrets: dict, seen_marks: set[str], today: dt.date, dry: bool = False, force: bool = False) -> set[str]:
     """Основной прогон. Возвращает обновлённое множество уже отправленных оценок."""
     seen = set(seen_marks)
+    DAYS_OFF.update(cfg.get("days_off", []))
     token = secrets.get("TELEGRAM_BOT_TOKEN", "")
     async with Portal(cfg.get("base_url", "https://happyschool.mojo.education"),
                       secrets.get("MOJO_LOGIN", ""), secrets.get("MOJO_PASSWORD", ""),
