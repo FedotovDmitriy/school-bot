@@ -183,7 +183,8 @@ async def child_digest(p: Portal, cfg: dict, child: dict, today: dt.date, cal: d
         weeks.update(await p.diary_week(child["id"], d))
     lessons = weeks.get(target, [])
     e = html.escape
-    lines = [f"📅 <b>{DAYS_RU[target.weekday()]} {target:%d.%m}</b> — уроки:"]
+    lines = [f"👤 <b>{e(child['name'])}</b>",
+             f"📅 <b>{DAYS_RU[target.weekday()]} {target:%d.%m}</b> — уроки:"]
     if not lessons:
         lines.append("Уроков нет 🎉")
     for l in lessons:
