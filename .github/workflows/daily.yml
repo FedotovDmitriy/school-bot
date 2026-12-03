@@ -1,0 +1,41 @@
+name: Daily school digest
+on:
+  schedule:
+    - cron: "50 12 * * *"   # 16:50 Тбилиси; GitHub обычно запускает с задержкой ~5–15 мин
+  workflow_dispatch:
+
+permissions:
+  contents: write   # чтобы сохранить state.json в ветку state
+
+concurrency: daily-digest
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install httpx beautifulsoup4 python-dotenv PyYAML
+
+      - name: Load state (sent grades)
+        run: |
+          git fetch origin state 2>/dev/null && git show origin/state:state.json > /tmp/state.json || echo "[]" > /tmp/state.json
+
+      - name: Run
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          MOJO_LOGIN: ${{ secrets.MOJO_LOGIN }}
+          MOJO_PASSWORD: ${{ secrets.MOJO_PASSWORD }}
+          MOJO_COOKIE: ${{ secrets.MOJO_COOKIE }}
+          CONFIG_JSON: ${{ secrets.CONFIG_JSON }}
+          STATE_FILE: /tmp/state.json
+        run: python run_local.py
+
+      - name: Save state
+        run: |
+          git config user.name "school-bot"; git config user.email "school-bot@users.noreply.github.com"
+          git checkout --orphan state-tmp
+          git rm -rfq --cached . ; find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp /tmp/state.json state.json && git add state.json
+          git commit -qm "state $(date -u +%F)" && git push -f origin state-tmp:state

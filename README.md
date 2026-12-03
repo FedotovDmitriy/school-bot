@@ -1,4 +1,7 @@
-# School bot (Happy EDU → Telegram) on Cloudflare Workers
+# School bot (Happy EDU → Telegram)
+
+> Ежедневная рассылка работает в **GitHub Actions** (`.github/workflows/daily.yml`, ~17:00 Тбилиси, ручной запуск: Actions → Daily school digest → Run workflow). Отправленные оценки хранятся в ветке `state`. Cloudflare Worker оставлен только для `/ids` и `/run`.
+
 
 В учебные дни в 17:00 по Тбилиси (cron `0 13 * * *` UTC; выходные, праздники и каникулы берутся из календаря Mojo и пропускаются) бот отправляет детям уроки и ДЗ на следующий день, а родителям — новые оценки и напоминания о каникулах.
 Отправленные оценки хранятся в Cloudflare KV. Деплой запускается автоматически при каждом push в `main` (GitHub Actions).

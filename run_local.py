@@ -9,7 +9,8 @@ import school
 
 ROOT = Path(__file__).parent
 load_dotenv(ROOT / ".env")
-cfg = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
+cfg = (json.loads(os.environ["CONFIG_JSON"]) if os.getenv("CONFIG_JSON")
+       else yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8")))
 dry = "--dry" in sys.argv
 if "--print-config-json" in sys.argv:  # для `wrangler secret put CONFIG_JSON`
     print(json.dumps(cfg, ensure_ascii=False)); sys.exit()
@@ -20,9 +21,9 @@ if "ids" in sys.argv:  # chat_id тех, кто написал боту /start
         ch = (u.get("message") or {}).get("chat") or {}
         if ch: print(ch["id"], ch.get("first_name", ""), ch.get("username", ""))
     sys.exit()
-state = ROOT / "state.json"
+state = Path(os.getenv("STATE_FILE", ROOT / "state.json"))
 seen = set(json.loads(state.read_text())) if state.exists() else set()
 secrets = {k: os.getenv(k, "") for k in ("TELEGRAM_BOT_TOKEN", "MOJO_LOGIN", "MOJO_PASSWORD", "MOJO_COOKIE")}
-seen = asyncio.run(school.run(cfg, secrets, seen, dt.date.today(), dry))
+seen = asyncio.run(school.run(cfg, secrets, seen, dt.datetime.now(dt.timezone(dt.timedelta(hours=4))).date(), dry))
 if not dry:
     state.write_text(json.dumps(sorted(seen), ensure_ascii=False))
