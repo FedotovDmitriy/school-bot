@@ -43,8 +43,9 @@ class Portal:
         if not form:
             raise RuntimeError("Не нашёл форму входа на /login")
         data = {i.get("name"): i.get("value", "") for i in form.find_all("input") if i.get("name")}
-        user_field = next((n for n in data if n in ("email", "login", "username", "phone")), "email")
-        pass_field = next((n for n in data if "pass" in n), "password")
+        user_field = next((n for n in data if any(k in n for k in ("email", "login", "username", "phone"))), "user_email")
+        pass_field = next((n for n in data if "pass" in n), "user_password")
+        data.setdefault("user_remember", "on")
         data[user_field], data[pass_field] = self.login_, self.password
         r = await self.c.post(form.get("action") or "/login", data=data)
         if "/login" in str(r.url):
