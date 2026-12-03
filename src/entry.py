@@ -35,6 +35,19 @@ class Default(WorkerEntrypoint):
         # Ручной запуск: GET /run?key=<RUN_KEY>
         url = str(request.url)
         key = _env(self.env, "RUN_KEY")
+        if "/ids" in url and key and f"key={key}" in url:
+            # chat_id всех, кто написал боту /start
+            from http_client import Http
+            c = Http()
+            r = await c.get(f"https://api.telegram.org/bot{_env(self.env, 'TELEGRAM_BOT_TOKEN')}/getUpdates")
+            await c.aclose()
+            seen = {}
+            for u in json.loads(r.text).get("result", []):
+                ch = (u.get("message") or {}).get("chat") or {}
+                if ch:
+                    seen[ch["id"]] = f'{ch.get("first_name", "")} {ch.get("last_name", "")} @{ch.get("username", "")}'.strip()
+            body = "\n".join(f"{k}  {v}" for k, v in seen.items()) or "Пусто: пусть каждый напишет боту /start"
+            return Response(body, headers={"content-type": "text/plain; charset=utf-8"})
         if "/run" in url and key and f"key={key}" in url:
             await _run(self.env)
             return Response("done")
