@@ -1,0 +1,16 @@
+name: Telegram chat ids
+on: workflow_dispatch   # Actions → Telegram chat ids → Run workflow; результат в логе шага "List"
+jobs:
+  ids:
+    runs-on: ubuntu-latest
+    steps:
+      - name: List
+        env: { TOKEN: "${{ secrets.TELEGRAM_BOT_TOKEN }}" }
+        run: |
+          curl -s "https://api.telegram.org/bot$TOKEN/getUpdates" | python3 -c "
+          import json,sys
+          seen={}
+          for u in json.load(sys.stdin).get('result',[]):
+              c=(u.get('message') or {}).get('chat') or {}
+              if c: seen[c['id']]=f\"{c.get('first_name','')} {c.get('last_name','')} @{c.get('username','')}\"
+          print('\n'.join(f'{k}  {v}' for k,v in seen.items()) or 'Пусто: пусть напишут боту /start')"
