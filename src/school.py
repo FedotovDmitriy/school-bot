@@ -8,8 +8,9 @@ import datetime as dt
 import html
 import re
 
-import httpx
 from bs4 import BeautifulSoup
+
+from http_client import Http
 
 # Дополнительные выходные, которых нет в календаре Mojo как каникул (можно расширить через CONFIG_JSON "days_off")
 DAYS_OFF = {"2026-12-31", "2027-01-02"}
@@ -22,13 +23,13 @@ class Portal:
     def __init__(self, base: str, login: str = "", password: str = "", cookie: str = ""):
         self.base = base.rstrip("/")
         self.login_, self.password, self.cookie = login, password, cookie.strip()
-        self.c: httpx.AsyncClient | None = None
+        self.c: Http | None = None
 
     async def __aenter__(self):
         headers = {"User-Agent": "Mozilla/5.0 school-bot"}
         if self.cookie:
             headers["Cookie"] = self.cookie if "=" in self.cookie else f"laravel_session={self.cookie}"
-        self.c = httpx.AsyncClient(base_url=self.base, follow_redirects=True, timeout=30, headers=headers)
+        self.c = Http(self.base, headers)
         if not self.cookie:
             await self.login()
         return self
@@ -128,12 +129,15 @@ async def send(token: str, chat_id, text: str, dry: bool = False):
     if dry or not chat_id:
         print(f"\n=== to {chat_id} ===\n{text}")
         return
-    async with httpx.AsyncClient(timeout=30) as c:
+    c = Http()
+    try:
         for i in range(0, len(text), 4000):
             r = await c.post(f"https://api.telegram.org/bot{token}/sendMessage",
                              data={"chat_id": chat_id, "text": text[i:i + 4000], "parse_mode": "HTML",
                                    "disable_web_page_preview": "true"})
             r.raise_for_status()
+    finally:
+        await c.aclose()
 
 
 # ---------------------------------------------------------------- logic
