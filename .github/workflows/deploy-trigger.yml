@@ -1,0 +1,26 @@
+name: Deploy 17:00 trigger (Cloudflare)
+on:
+  push:
+    branches: [main]
+    paths: ["cloudflare/**", ".github/workflows/deploy-trigger.yml"]
+  workflow_dispatch:
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cloudflare
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      GH_DISPATCH_TOKEN: ${{ secrets.GH_DISPATCH_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npx -y wrangler deploy
+      - name: Pass GitHub token to the worker
+        run: |
+          if [ -z "$GH_DISPATCH_TOKEN" ]; then echo "::error::Add the GH_DISPATCH_TOKEN secret"; exit 1; fi
+          printf '%s' "$GH_DISPATCH_TOKEN" | npx -y wrangler secret put GH_DISPATCH_TOKEN
