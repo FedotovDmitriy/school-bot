@@ -1,11 +1,11 @@
 name: Daily school digest
 on:
-  schedule:
-    - cron: "50 12 * * *"   # 16:50 Тбилиси; GitHub обычно запускает с задержкой ~5–15 мин
+  # Exact 17:00 start is triggered by the Cloudflare alarm (cloudflare/worker.js).
+  # GitHub's built-in schedule was up to 8 hours late, so it is not used.
   workflow_dispatch:
 
 permissions:
-  contents: write   # чтобы сохранить state.json в ветку state
+  contents: write   # to save state.json to the state branch
 
 concurrency: daily-digest
 
