@@ -1,0 +1,6 @@
+name = "school-bot"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+
+[triggers]
+crons = ["0 13 * * *"]   # 13:00 UTC = 17:00 Tbilisi
