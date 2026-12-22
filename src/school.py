@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import datetime as dt
 import html
+import json
 import re
 
 from bs4 import BeautifulSoup
@@ -151,16 +152,42 @@ def _marks(cell) -> list[dict]:
 
 
 # ---------------------------------------------------------------- telegram
-async def send(token: str, chat_id, text: str, dry: bool = False):
+def _chunks(text: str, limit: int = 3900) -> list[str]:
+    """Режем по границам абзацев, чтобы не ломать HTML-теги."""
+    out, cur = [], ""
+    raw, parts = text.split("\n\n"), []
+    for piece in raw:  # не разрываем <blockquote>…</blockquote>
+        if parts and parts[-1].count("<blockquote") > parts[-1].count("</blockquote>"):
+            parts[-1] += "\n\n" + piece
+        else:
+            parts.append(piece)
+    for part in parts:
+        if cur and len(cur) + len(part) + 2 > limit:
+            out.append(cur)
+            cur = part
+        else:
+            cur = f"{cur}\n\n{part}" if cur else part
+    out.append(cur)
+    return out
+
+
+async def send(token: str, chat_id, text: str, dry: bool = False, buttons: list | None = None):
+    """buttons: [(подпись, url), ...] — показываются кнопками под последним сообщением."""
     if dry or not chat_id:
         print(f"\n=== to {chat_id} ===\n{text}")
+        for b in buttons or []:
+            print(f"  [{b[0]}] -> {b[1]}")
         return
     c = Http()
     try:
-        for i in range(0, len(text), 4000):
-            r = await c.post(f"https://api.telegram.org/bot{token}/sendMessage",
-                             data={"chat_id": chat_id, "text": text[i:i + 4000], "parse_mode": "HTML",
-                                   "disable_web_page_preview": "true"})
+        parts = _chunks(text)
+        for i, part in enumerate(parts):
+            data = {"chat_id": chat_id, "text": part, "parse_mode": "HTML",
+                    "disable_web_page_preview": "true"}
+            if buttons and i == len(parts) - 1:
+                rows = [[{"text": t[:60], "url": u}] for t, u in buttons[:20]]
+                data["reply_markup"] = json.dumps({"inline_keyboard": rows}, ensure_ascii=False)
+            r = await c.post(f"https://api.telegram.org/bot{token}/sendMessage", data=data)
             if r.status_code >= 400:
                 # токен в лог не пишем
                 raise RuntimeError(f"Telegram {r.status_code} для chat_id={chat_id}: {r.text[:300]}")
@@ -168,9 +195,9 @@ async def send(token: str, chat_id, text: str, dry: bool = False):
         await c.aclose()
 
 
-async def safe_send(token, chat_id, text, dry=False):
+async def safe_send(token, chat_id, text, dry=False, buttons=None):
     try:
-        await send(token, chat_id, text, dry)
+        await send(token, chat_id, text, dry, buttons)
     except Exception as e:  # один неверный chat_id не должен ломать всю рассылку
         print(f"ERROR send: {e}")
 
@@ -209,72 +236,145 @@ def textbooks(cfg: dict, child: str, subject: str) -> list[tuple[str, str]]:
     return [(f"книга {i}" if len(v) > 1 else "учебник", u) for i, u in enumerate(v, 1)]
 
 
-def day_sep(d: dt.date) -> str:
-    return f"<b>━━━━━ 📅 {DAYS_RU[d.weekday()].upper()} {d:%d.%m} ━━━━━</b>"
+SUBJ_EMOJI = [
+    ("матем", "📐"), ("алгеб", "📐"), ("геометр", "📏"), ("русск", "🇷🇺"), ("литер", "📖"),
+    ("англ", "🇬🇧"), ("speaking", "🗣"), ("иврит", "🇮🇱"), ("грузин", "🇬🇪"), ("истор", "🏛"),
+    ("географ", "🌍"), ("биолог", "🧬"), ("физик", "⚛️"), ("хими", "🧪"), ("физич", "⚽"),
+    ("информ", "💻"), ("арт", "🎨"), ("изо", "🎨"), ("музык", "🎵"), ("нейро", "🧘"),
+    ("классн", "🏫"), ("окружающ", "🌱"), ("технолог", "🛠"),
+]
+
+
+def subj_icon(subject: str) -> str:
+    s = subject.lower()
+    return next((e for k, e in SUBJ_EMOJI if k in s), "📘")
+
+
+def is_new_year(d: dt.date) -> bool:
+    return (d.month == 12 and d.day >= 20) or (d.month == 1 and d.day <= 10)
+
+
+def day_sep(d: dt.date, ny: bool = False) -> str:
+    label = f"{DAYS_RU[d.weekday()].upper()} {d:%d.%m}"
+    return f"<b>❄️━━━ {label} ━━━❄️</b>" if ny else f"<b>━━━━ 📅 {label} ━━━━</b>"
+
+
+def grade_icon(value: str) -> str:
+    try:
+        v = float(value.replace(",", "."))
+    except ValueError:
+        return "📝"
+    if v <= 5:  # пятибалльная шкала
+        v *= 20
+    return "🟢" if v >= 80 else "🟡" if v >= 60 else "🔴"
 
 
 def is_mojo(url: str) -> bool:
     return "mojo.education" in url
 
 
+def _plural(n: int, one: str, few: str, many: str) -> str:
+    if n % 10 == 1 and n % 100 != 11:
+        return f"{n} {one}"
+    if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
+        return f"{n} {few}"
+    return f"{n} {many}"
+
+
+def _plural_days(n: int) -> str:
+    return _plural(n, "день", "дня", "дней")
+
+
+def vacations(cal: dict) -> list[tuple[dt.date, dt.date, str]]:
+    """Периоды каникул из календаря Mojo: (начало, конец, название)."""
+    res, days = [], sorted(d for d, t in cal.items() if "каникул" in t.lower())
+    for d in days:
+        if res and (d - res[-1][1]).days <= 3 and cal[d] == res[-1][2]:  # выходные внутри периода
+            res[-1] = (res[-1][0], d, res[-1][2])
+        else:
+            res.append((d, d, cal[d]))
+    return res
+
+
+def footer(today: dt.date, cal: dict) -> list[str]:
+    """Обратный отсчёт до Нового года / каникул и поздравление в последний учебный день."""
+    out = []
+    nxt = next(((a, b, t) for a, b, t in vacations(cal) if a > today), None)
+    if nxt:
+        a, b, t = nxt
+        if next_school_day(today, cal) > b:  # завтра уже после каникул → сегодня последний учебный день
+            out.append(f"🎉 <b>Ура, {html.escape(t.lower())}!</b> С {a:%d.%m} по {b:%d.%m}. Отличного отдыха!")
+        elif (a - today).days <= 14:
+            out.append(f"🏖 До каникул {_plural_days((a - today).days)} ({a:%d.%m}–{b:%d.%m})")
+    if today.month == 12 and today.day < 31:
+        ny = dt.date(today.year + 1, 1, 1)
+        out.append(f"🎆 До Нового года {_plural_days((ny - today).days)}")
+    return out
+
+
 async def child_digest(p: Portal, cfg: dict, child: dict, today: dt.date, cal: dict):
-    """Возвращает (текст для ребёнка, текст для родителей, оценки).
-    ДЗ на странице дня = задание к этому уроку, поэтому берём уроки завтрашнего дня."""
+    """Возвращает (текст ребёнку, кнопки ребёнку, текст для родителей, кнопки родителям, оценки).
+    ДЗ на странице дня = задание к этому уроку, поэтому берём уроки завтрашнего (учебного) дня."""
     target = next_school_day(today, cal)
     weeks = {}
     for d in {today - dt.timedelta(days=7), today, target}:
         weeks.update(await p.diary_week(child["id"], d))
     lessons = weeks.get(target, [])
     e = html.escape
+    ny = is_new_year(today)
+    when = "завтра" if (target - today).days == 1 else "в " + DAYS_RU[target.weekday()].lower().replace("среда", "среду").replace("пятница", "пятницу")
 
-    def build(for_parent: bool) -> str:
-        lines = [f"👤 <b>{e(child['name'])}</b>", day_sep(target), "<b>Уроки:</b>"]
-        if not lessons:
+    hw = []  # уроки с ДЗ, по одному на предмет
+    for l in lessons:
+        if (l["hw"] or l["links"]) and l["subject"] not in {x["subject"] for x in hw}:
+            hw.append(l)
+    hw_subj = {x["subject"] for x in hw}
+
+    def build(for_parent: bool):
+        head = f"{'🎄' if ny else '👤'} <b>{e(child['name'])}</b> · {when}{' ❄️' if ny else ''}"
+        lines = [head, day_sep(target, ny)]
+        if lessons:
+            start = lessons[0]["time"].split("-")[0].strip()
+            end = lessons[-1]["time"].split("-")[-1].strip()
+            lines.append(f"<i>{_plural(len(lessons), 'урок', 'урока', 'уроков')} · {e(start)}–{e(end)} · ДЗ: {len(hw)} предм.</i>")
+            lines.append("")
+            for l in lessons:
+                pin = " 📌" if l["subject"] in hw_subj else ""
+                lines.append(f"{l['num']}. <code>{e(l['time'].split('-')[0].strip())}</code> "
+                             f"{subj_icon(l['subject'])} {e(l['subject'])}{pin}")
+        else:
             lines.append("Уроков нет 🎉")
-        for l in lessons:
-            lines.append(f"{l['num']}. {e(l['time'])} — {e(l['subject'])}")
-        lines.append("\n📚 <b>Домашнее задание:</b>")
-        hw_lines, done = [], set()
-        for l in lessons:
-            if not (l["hw"] or l["links"]) or l["subject"] in done:
-                continue
-            done.add(l["subject"])
-            txt = f"\n• <b>{e(l['subject'])}</b>{' ❗обязательно' if l['required'] else ''}"
-            if l["topic"]:
-                txt += f"\n   <i>Тема: {e(l['topic'])}</i>"
-            if l["hw"]:
-                txt += "\n   " + e(l["hw"]).replace("\n", "\n   ")
-            for link in l["links"]:
-                if for_parent or not is_mojo(link):
-                    txt += f"\n   🔗 {e(link)}"
-            for name, url in textbooks(cfg, child["name"], l["subject"]):
-                txt += f'\n   📖 <a href="{e(url)}">{e(name)}</a>'
-            hw_lines.append(txt)
-        lines += hw_lines or ["нет"]
-        return "\n".join(lines)
+        buttons = []
+        if hw:
+            lines += ["", "📌 <b>Домашнее задание</b>"]
+            for l in hw:
+                block = [f"\n{subj_icon(l['subject'])} <b>{e(l['subject'])}</b>{' ❗' if l['required'] else ''}"]
+                if l["topic"]:
+                    block.append(f"<i>Тема: {e(l['topic'])}</i>")
+                if l["hw"]:
+                    block.append("┃ " + e(l["hw"]).replace("\n", "\n┃ "))
+                lines += block
+                for i, link in enumerate(l["links"], 1):
+                    if for_parent or not is_mojo(link):
+                        n = f" {i}" if len(l["links"]) > 1 else ""
+                        buttons.append((f"🔗 {l['subject']}{n}" + (f" · {child['name']}" if for_parent else ""), link))
+                for name, url in textbooks(cfg, child["name"], l["subject"]):
+                    buttons.append((f"📖 {l['subject']}: {name}" + (f" · {child['name']}" if for_parent else ""), url))
+        else:
+            lines += ["", "📌 ДЗ на завтра нет 🙌"]
+        return "\n".join(lines), buttons
 
+    kid_text, kid_btn = build(False)
+    par_text, par_btn = build(True)
     marks = [{"date": d.isoformat(), "subject": l["subject"], **m}
              for d, ls in weeks.items() if d <= today for l in ls for m in l["marks"]]
-    return build(False), build(True), marks
+    return kid_text, kid_btn, par_text, par_btn, marks
 
 
-def holiday_alerts(cal: dict, today: dt.date, warn: int) -> list[str]:
-    def is_off(t): return any(w in t.lower() for w in ("каникул", "праздн", "выходн", "марта", "событ"))
-    alerts = []
-    for d in sorted(cal):
-        delta = (d - today).days
-        if not 0 < delta <= warn:
-            continue
-        t, prev_t = cal[d], cal.get(d - dt.timedelta(days=1), "")
-        if is_off(t) and t != prev_t:
-            end = d
-            while cal.get(end + dt.timedelta(days=1)) == t:
-                end += dt.timedelta(days=1)
-            span = f"{d:%d.%m}" + (f"–{end:%d.%m}" if end != d else "")
-            alerts.append(f"🏖 Через {delta} дн.: <b>{html.escape(t)}</b> ({span})")
-        elif is_off(prev_t) and not is_off(t) and delta == 1:
-            alerts.append(f"🎒 Завтра ({d:%d.%m}) снова в школу — {html.escape(prev_t)} заканчиваются")
-    return alerts
+def greeting_31_12(today: dt.date) -> str:
+    return (f"🎄🎆 <b>С Новым {today.year + 1} годом!</b> 🎆🎄\n\n"
+            "Пусть в новом году будет много пятёрок, интересных уроков и мало домашки! "
+            "Отдыхайте, набирайтесь сил ❄️")
 
 
 async def run(cfg: dict, secrets: dict, seen_marks: set[str], today: dt.date, dry: bool = False, force: bool = False) -> set[str]:
@@ -282,6 +382,14 @@ async def run(cfg: dict, secrets: dict, seen_marks: set[str], today: dt.date, dr
     seen = set(seen_marks)
     DAYS_OFF.update(cfg.get("days_off", []))
     token = secrets.get("TELEGRAM_BOT_TOKEN", "")
+    parents = cfg.get("parents_chat_ids", [])
+    kids = [c["chat_id"] for c in cfg["children"] if c.get("chat_id") and c["chat_id"] not in parents]
+
+    if today.month == 12 and today.day == 31 and not force:
+        for cid in dict.fromkeys(kids + parents):
+            await safe_send(token, cid, greeting_31_12(today), dry)
+        return seen
+
     async with Portal(cfg.get("base_url", "https://happyschool.mojo.education"),
                       secrets.get("MOJO_LOGIN", ""), secrets.get("MOJO_PASSWORD", ""),
                       secrets.get("MOJO_COOKIE", "")) as p:
@@ -289,17 +397,16 @@ async def run(cfg: dict, secrets: dict, seen_marks: set[str], today: dt.date, dr
         if not is_school_day(today, cal) and not force:
             print(f"{today}: не учебный день ({cal.get(today, 'выходной')}) — пропуск")
             return seen
-        alerts = holiday_alerts(cal, today, int(cfg.get("holiday_warn_days", 3)))
-        parents = cfg.get("parents_chat_ids", [])
-        report = []
+        foot = footer(today, cal)
+        ny = is_new_year(today)
+        sections, par_buttons, report = [], [], []
         for child in cfg["children"]:
-            kid_text, parent_text, marks = await child_digest(p, cfg, child, today, cal)
-            if alerts:
-                kid_text += "\n\n" + "\n".join(alerts)
+            kid_text, kid_btn, par_text, par_btn, marks = await child_digest(p, cfg, child, today, cal)
             if child.get("chat_id") and child["chat_id"] not in parents:
-                await safe_send(token, child["chat_id"], kid_text, dry)
-            for cid in parents:
-                await safe_send(token, cid, parent_text, dry)
+                await safe_send(token, child["chat_id"], kid_text + ("\n\n" + "\n".join(foot) if foot else ""),
+                                dry, kid_btn)
+            sections.append(f"<blockquote expandable>{par_text}</blockquote>")
+            par_buttons += par_btn
             new = []
             for m in marks:
                 key = f'{child["id"]}|{m["date"]}|{m["subject"]}|{m["value"]}|{m["comment"]}'
@@ -307,21 +414,26 @@ async def run(cfg: dict, secrets: dict, seen_marks: set[str], today: dt.date, dr
                     seen.add(key)
                     new.append(m)
             if new:
-                report.append(f"\n👤 <b>{html.escape(child['name'])}</b>")
+                rep = [f"👤 <b>{html.escape(child['name'])}</b>"]
                 last = None
                 for m in sorted(new, key=lambda x: (x["date"], x["subject"])):
                     d = dt.date.fromisoformat(m["date"])
                     if d != last:
-                        report.append(day_sep(d))
+                        rep.append(day_sep(d, ny))
                         last = d
-                    line = f"• {html.escape(m['subject'])}: <b>{html.escape(m['value'])}</b>"
+                    line = (f"{grade_icon(m['value'])} {subj_icon(m['subject'])} {html.escape(m['subject'])}"
+                            + (f": <b>{html.escape(m['value'])}</b>" if m["value"] != "—" else ""))
                     if m["comment"]:
-                        line += f" — 💬 {html.escape(m['comment'])}"
-                    report.append(line)
-    msg = ("📊 <b>Оценки и комментарии учителей</b>" + "\n".join(report)) if report else ""
-    if alerts:
-        msg += ("\n\n" if msg else "") + "\n".join(alerts)
-    if msg:
-        for cid in parents:
-            await safe_send(token, cid, msg, dry)
+                        line += f"\n      <i>💬 {html.escape(m['comment'])}</i>"
+                    rep.append(line)
+                report.append("\n".join(rep))
+
+    title = "🎄 <b>Школьная сводка</b> ❄️" if ny else "🏫 <b>Школьная сводка</b>"
+    msg = [title, "<i>Нажмите на блок ребёнка, чтобы развернуть</i>", *sections]
+    if report:
+        msg.append("📊 <b>Новые оценки и комментарии</b>\n\n" + "\n\n".join(report))
+    if foot:
+        msg.append("\n".join(foot))
+    for cid in parents:
+        await safe_send(token, cid, "\n\n".join(msg), dry, par_buttons)
     return seen
